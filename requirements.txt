@@ -1,0 +1,15 @@
+# Neuron Explorer. Install torch FIRST for your platform (see README "Setup"), then:
+#   pip install -r requirements.txt
+torch>=2.6
+transformers==5.24.0
+accelerate>=1.16
+bitsandbytes>=0.50 ; sys_platform != "darwin"   # 4-bit loading, NVIDIA GPUs only
+safetensors>=0.8
+fastapi>=0.165
+uvicorn>=0.54
+pydantic>=2.14
+psutil>=7.2
+numpy>=2.0
+pyarrow>=26.0                                    # fetch_wiki.py (atlas text)
+huggingface_hub[cli]                             # model downloads (`hf download`)
+Jinja2>=3.1

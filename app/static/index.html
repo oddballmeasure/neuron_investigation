@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neuron Explorer</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-model="gemma">
+<header>
+  <div class="brand"><span class="dot"></span> Neuron Explorer</div>
+  <div id="msw" class="msw" title="Switch model (only one fits on the GPU at a time)"></div>
+  <nav id="tabs">
+    <button data-tab="learn" class="on">1 · Learn</button>
+    <button data-tab="probe">2 · Probe a prompt</button>
+    <button data-tab="neuron">3 · Neuron inspector</button>
+    <button data-tab="steer">4 · Steering lab</button>
+    <button data-tab="nedit">5 · Edit neurons</button>
+    <button data-tab="edit">6 · Rewrite a fact</button>
+    <button data-tab="layers">7 · Layers</button>
+    <button data-tab="chat">8 · Chat</button>
+    <button data-tab="thoughts">9 · Thoughts</button>
+  </nav>
+  <div id="status" class="status">connecting…</div>
+</header>
+
+<main>
+<!-- ============================================================ LEARN -->
+<section id="learn" class="tab on">
+  <div class="hero">
+    <h1>What is actually going on inside <span class="mn">Gemma</span>?</h1>
+    <p class="lede">A language model is a big stack of simple math operations. Text goes in as numbers, gets pushed through
+      <b id="L-layers">48</b> layers, and comes out as a probability for every possible next word. Inside each layer
+      are thousands of <b>neurons</b>, little detectors that each light up for particular patterns. This app lets you
+      watch all <b id="L-total">737,280</b> of <span class="mn">Gemma</span>'s MLP neurons and poke at them.</p>
+    <p class="lede only-qwen">Qwen3.5 has an ordinary dense MLP like Gemma's, but 3 of every 4 of its layers use <b>linear
+      attention</b>: a fixed-size memory instead of looking back at every token. The cards below explain it; everything else works the same way.</p>
+    <p class="lede only-inkling">Inkling is built differently from Gemma: its MLPs are <b>mixtures of experts</b> and its middle
+      layers run <b>three times in a loop</b>. The two cards below explain both; everything else in the app works the same way.</p>
+  </div>
+
+  <div class="card">
+    <h2>The journey of one prompt (click each stage)</h2>
+    <svg id="pipeline" viewBox="0 0 1000 170" role="img" aria-label="transformer pipeline">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" class="arrowhead"/></marker></defs>
+      <g class="stage" data-s="tok"><rect x="10" y="50" width="120" height="70" rx="10"/><text x="70" y="82">Tokenizer</text><text x="70" y="102" class="sub">text → IDs</text></g>
+      <g class="stage" data-s="emb"><rect x="160" y="50" width="120" height="70" rx="10"/><text x="220" y="82">Embedding</text><text x="220" y="102" class="sub">ID → vector</text></g>
+      <g class="stage big" data-s="layer"><rect x="310" y="20" width="400" height="130" rx="12"/>
+        <text x="510" y="42" id="pipe-layers">× 48 decoder layers</text>
+        <g class="stage inner" data-s="attn"><rect x="330" y="60" width="160" height="70" rx="8"/><text x="410" y="92" id="pipe-attn">Attention</text><text x="410" y="112" class="sub" id="pipe-attn-sub">tokens share info</text></g>
+        <g class="stage inner" data-s="mlp"><rect x="530" y="60" width="160" height="70" rx="8"/><text x="610" y="92" id="pipe-mlp">MLP ★ neurons</text><text x="610" y="112" class="sub" id="pipe-mlp-sub">15,360 per layer</text></g>
+      </g>
+      <g class="stage" data-s="unemb"><rect x="740" y="50" width="120" height="70" rx="10"/><text x="800" y="82">Unembed</text><text x="800" y="102" class="sub">vector → scores</text></g>
+      <g class="stage" data-s="out"><rect x="890" y="50" width="100" height="70" rx="10"/><text x="940" y="82">Softmax</text><text x="940" y="102" class="sub">→ next token</text></g>
+      <line x1="130" y1="85" x2="158" y2="85" marker-end="url(#ar)"/><line x1="280" y1="85" x2="308" y2="85" marker-end="url(#ar)"/>
+      <line x1="490" y1="95" x2="528" y2="95" marker-end="url(#ar)"/><line x1="710" y1="85" x2="738" y2="85" marker-end="url(#ar)"/>
+      <line x1="860" y1="85" x2="888" y2="85" marker-end="url(#ar)"/>
+    </svg>
+    <div id="stage-text" class="stage-text"></div>
+  </div>
+
+  <div class="grid2 only-inkling">
+    <div class="card">
+      <h2>Mixture of experts: 128 small MLPs, 8 per token</h2>
+      <p>Gemma has one big MLP per layer. Inkling has <b>128 small ones ("experts")</b> of 1,152 neurons each, plus a
+        <b>router</b>: a tiny layer that scores all 128 for the current token and runs only the best 8.</p>
+      <svg viewBox="0 0 460 150" class="moe" role="img" aria-label="mixture of experts routing">
+        <rect x="8" y="58" width="70" height="34" rx="6" class="box"/><text x="43" y="80">token x</text>
+        <rect x="104" y="58" width="72" height="34" rx="6" class="box hl"/><text x="140" y="80">router</text>
+        <line x1="78" y1="75" x2="102" y2="75" marker-end="url(#ar)"/>
+        <g id="moe-grid"></g>
+        <rect x="392" y="58" width="62" height="34" rx="6" class="box"/><text x="423" y="80">Σ w·out</text>
+      </svg>
+      <p class="hint">Each square is one expert; the router lit up 8 of them for this token. The other 120 do no work at all
+        for it, which is why a 26B-parameter model costs about as much per token as a 3B one.</p>
+      <p>So in this app <b>a neuron = one unit of one expert</b>: <code>L5·E91·U112</code> means layer 5, expert 91, unit 112
+        (index = 91 × 1152 + 112). Its activation is the routing weight times the unit's value, and it is <b>0 whenever its
+        expert wasn't picked</b>. That makes Inkling's neurons far sparser than Gemma's: 147,456 per layer, only 9,216 ever awake at once.</p>
+      <pre class="math">g, u = x · W_gate[e][i],  x · W_up[e][i]
+h    = 4·tanh(g/4) · sigmoid(g) · 25·tanh(u/25)   <span class="c">← softcapped SwiGLU</span>
+a    = w_e · h                                <span class="c">← the ACTIVATION (w_e = router weight)</span>
+x   += a × W_down[e][:, i]                    <span class="c">← what it WRITES back</span></pre>
+    </div>
+    <div class="card">
+      <h2>The loop: 24 layers that compute like 48</h2>
+      <p>Inkling stores only <b>24 physical layers</b>. Layers 6–17 form a <b>loop</b> that runs three times in a row: pass 2
+        and 3 re-use the exact same weights, but each pass gets "messages" from the previous one and can refine its answer.</p>
+      <div id="loopstrip" class="loopstrip"></div>
+      <p class="hint">The app numbers the 48 steps the model actually takes as <b>virtual layers 0–47</b>. Virtual layers
+        6, 18 and 30 are all physical layer 6: same neurons, same weights, different activations. Compare them in the Neuron
+        inspector to watch the model "think again".</p>
+      <p>Two more differences you'll meet: Inkling keeps a <b>block state</b> every 6 layers and each layer <i>attends</i>
+        over those blocks instead of reading one running sum (the logit lens uses the model's own read-out for this), and
+        it has separate input and output embedding tables.</p>
+      <p class="hint">Memory trick used by this app: the experts are stored in 4-bit NVFP4 / 8-bit MXFP8 and only the 8 a
+        token needs are unpacked on the fly, so the 20 GB checkpoint (it would be ~50 GB unpacked) fits on your GPU, partly in CPU RAM.</p>
+    </div>
+  </div>
+
+  <div class="grid2 only-qwen">
+    <div class="card">
+      <h2>Linear attention: a memory instead of a look-back</h2>
+      <p>Normal attention (Gemma, and every 4th Qwen layer: 3, 7, 11 … 31) compares each token with <b>every</b> earlier token,
+        so the work and memory grow with the length of the text. Qwen's other 24 layers use <b>Gated DeltaNet</b>: each of 32
+        heads carries a fixed-size memory matrix <i>S</i> and, at every token, <b>forgets a little</b> (a learned decay gate)
+        and <b>writes</b> the new key → value association into it, correcting what it had stored (the "delta rule"):</p>
+      <pre class="math">S ← α·S               <span class="c">← fade (gate α)</span>
+S ← S + β(v − S·k)kᵀ  <span class="c">← store k → v</span>
+out = S·q             <span class="c">← read</span></pre>
+      <p class="hint">The cost per token stays constant however long the text gets: that's how Qwen3.5 handles a 262k-token
+        context. The full-attention layers keep exact recall for when it matters. Since attention isn't where the neurons
+        live, the neuron tools work exactly as for Gemma.</p>
+    </div>
+    <div class="card">
+      <h2>Qwen3.5 9B, compared with Gemma</h2>
+      <ul class="steps">
+        <li><b>32 layers × 12,288 neurons</b> (Gemma: 48 × 15,360), SwiGLU activation <code>silu(gate) × up</code> instead of GELU.</li>
+        <li><b>Residual stream 4,096 wide</b>, vocabulary 248,320 tokens (strong in many languages and code).</li>
+        <li><b>Separate output table</b>: input and output embeddings are not tied.</li>
+        <li><b>No &lt;bos&gt; token</b>: the app puts <code>&lt;|endoftext|&gt;</code> in front of raw text as a fixed first token (the "attention sink").</li>
+        <li>Loaded 4-bit NF4 like Gemma, about 8 GB of VRAM.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card only-dense">
+      <h2>Anatomy of one neuron</h2>
+      <p>Every layer's MLP ("multi-layer perceptron") has <span class="d-mlp">15,360</span> neurons. <span class="mn">Gemma</span> uses a <b>gated</b> MLP. For neuron <i>i</i>,
+        with <code>x</code> the <span class="d-model">3,840</span>-number vector of the current token:</p>
+      <pre class="math">gate = x · W_gate[i]          <span class="c">← "should I fire?"</span>
+up   = x · W_up[i]            <span class="c">← "how much, and which sign?"</span>
+a    = <span class="d-act">GELU</span>(gate) × up        <span class="c">← the neuron's ACTIVATION</span>
+x   += a × W_down[:, i]       <span class="c">← what it WRITES back</span></pre>
+      <p>So a neuron is just <b>two directions it reads</b> (a pattern detector) and <b>one direction it writes</b>
+        (an effect). The activation <code>a</code> is the number this app shows you: big positive = "my pattern is here".</p>
+      <p>Because <code>W_down[:, i]</code> lives in the same space as the final word-scores, we can ask:
+        "if this neuron fires, which next tokens does it push up?" That's the <b>promotes / suppresses</b> list in the inspector.</p>
+    </div>
+    <div class="card">
+      <h2>How do researchers figure out what a neuron does?</h2>
+      <ol class="steps">
+        <li><b>Top activating examples.</b> Run lots of text through, keep the tokens where the neuron fired hardest, look
+          for the common thread. (Build the <i>atlas</i> to get these.)</li>
+        <li><b>Output effect.</b> Project its write-direction onto the vocabulary: which words does it vote for?</li>
+        <li><b>Ablation.</b> Turn it off (×0) or crank it up (×5) and see how the model's prediction changes. This is
+          the causal test, not just correlation.</li>
+        <li><b>Auto-interpretation.</b> Hand the evidence to a language model (here, <span class="mn">Gemma</span> <span class="mherself">herself</span>!) and ask for a
+          hypothesis. That's how OpenAI and Anthropic label neurons at scale.</li>
+      </ol>
+      <p class="warn"><b>Honest caveat:</b> most neurons are <i>polysemantic</i>. They respond to several unrelated
+        things, because the model packs more concepts than it has neurons ("superposition"). Clean single-concept neurons
+        exist but are the minority. That's why modern work uses <i>sparse autoencoders</i> to find cleaner "features".
+        Neurons are still the best place to start learning.</p>
+    </div>
+  </div>
+
+  <div class="grid3">
+    <div class="card small"><h3>Early layers (0–10)</h3><p>Close to the raw text: specific tokens, spelling, word pieces, "this is code", "this is French".</p></div>
+    <div class="card small"><h3>Middle layers (10–35)</h3><p>Abstract concepts: topics, grammar roles, sentiment, entities, facts being recalled. Usually the most interesting neurons.</p></div>
+    <div class="card small"><h3>Late layers (35–47)</h3><p>Getting ready to output: neurons that directly push specific next words, or sharpen and calibrate the prediction.</p></div>
+  </div>
+
+  <div class="card">
+    <h2>Suggested first hour</h2>
+    <ol class="steps">
+      <li>Click <b>Build atlas</b> (bottom right) if it isn't built yet. It runs <span id="atlas-size">~1,600</span> diverse snippets through <span class="mn">Gemma</span>
+        (<span id="atlas-time">about 10 minutes</span>), and records where every neuron fires hardest.</li>
+      <li>Go to <b>Probe</b>, type <i>"The Eiffel Tower is located in the city of"</i>. Watch the <b>logit lens</b>: at which layer does "Paris" appear?</li>
+      <li>Click the last token, open its top neuron, read the examples, then hit <b>Ablate</b>. Did "Paris" get weaker?</li>
+      <li>Try code, another language, an angry review. Compare which layers light up.</li>
+      <li>Browse <b>Layers → most selective neurons</b>; these tend to be the most interpretable.</li>
+    </ol>
+  </div>
+  <div id="model-facts" class="card"></div>
+</section>
+
+<!-- ============================================================ PROBE -->
+<section id="probe" class="tab">
+  <div class="card">
+    <div class="row">
+      <textarea id="prompt" rows="2">The Eiffel Tower is located in the city of</textarea>
+      <div class="col">
+        <button id="run" class="primary">Run through <span class="mn">Gemma</span> ▶</button>
+        <label class="chk"><input type="checkbox" id="chat"> wrap in chat template</label>
+      </div>
+    </div>
+    <div class="presets" id="presets"></div>
+  </div>
+  <div id="probe-out" class="hidden">
+    <div class="card">
+      <h2>1. Tokens <span class="hint">the model never sees letters, only these pieces. Click one.</span></h2>
+      <div id="probe-legend" class="probe-legend"></div>
+      <div id="tokens" class="tokens"></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2>2. Next-token prediction <span class="hint">the final output</span></h2>
+        <div id="next"></div>
+      </div>
+      <div class="card">
+        <h2>3. Top neurons at <span id="sel-tok" class="tokpill"></span>
+          <span class="hint" id="norm-hint"></span></h2>
+        <div id="topn" class="neuronlist"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>4. MLP activity map <span class="hint">rows = layers (0 at top), columns = tokens. Brightness = average |activation|. Click a cell.</span></h2>
+      <div class="heatwrap"><canvas id="heat"></canvas></div>
+      <div class="toggle"><label><input type="radio" name="hm" value="heat" checked> mean |activation|</label>
+        <label><input type="radio" name="hm" value="on_frac"> % neurons strongly on</label>
+        <label><input type="radio" name="hm" value="resid_norm"> residual stream size</label></div>
+    </div>
+    <div class="card">
+      <h2>5. Logit lens <span class="hint">"if the model stopped at this layer, what would it guess next?" Watch the answer form.</span></h2>
+      <div id="lens-range" class="hint"></div>
+      <div class="lenswrap"><table id="lens"></table></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ NEURON -->
+<section id="neuron" class="tab">
+  <div class="card row">
+    <label>Layer <input type="number" id="n-layer" min="0" max="47" value="20"></label>
+    <label>Neuron <input type="number" id="n-idx" min="0" max="15359" value="0"></label>
+    <span class="only-moe ninfo">= expert <input type="number" id="n-exp" min="0" max="127" value="0"> · unit <input type="number" id="n-unit" min="0" max="1151" value="0"></span>
+    <button id="n-go" class="primary">Inspect</button>
+    <button id="n-rand">🎲 Random</button>
+    <button id="n-prev">◀</button><button id="n-next">▶</button>
+    <span id="n-title" class="ntitle"></span>
+    <button id="n-addsteer" class="hidden">➕ Add to steering lab</button>
+    <button id="n-perm" title="Silence, amplify, invert or clamp this neuron for good (Edit neurons tab)">✏️ Edit permanently</button>
+  </div>
+  <div id="n-out" class="hidden">
+    <div class="grid2">
+      <div class="card">
+        <h2>On your prompt <span class="hint">green = fires, red = negative</span></h2>
+        <div id="n-prompt" class="tokens heat-tokens"></div>
+        <h2 class="mt">Atlas: where it fires hardest <span class="hint" id="n-atlas-stats"></span></h2>
+        <div id="n-atlas"></div>
+      </div>
+      <div class="card">
+        <h2>What it writes (output effect)</h2>
+        <div class="two">
+          <div><h3>Promotes ↑</h3><div id="n-prom" class="toklist"></div></div>
+          <div><h3>Suppresses ↓</h3><div id="n-supp" class="toklist"></div></div>
+        </div>
+        <h2 class="mt">What it reads <span class="hint">raw tokens whose embedding best matches W_gate; meaningful mostly in early layers</span></h2>
+        <div id="n-reads" class="toklist inline"></div>
+        <div id="n-stats" class="stats"></div>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2>Causal experiment: ablate / amplify</h2>
+        <p class="hint">Re-runs your current prompt with this neuron multiplied by a factor, and compares the next-token prediction.</p>
+        <div class="row">
+          <button class="abl" data-s="0">Turn off (×0)</button>
+          <button class="abl" data-s="-1">Flip (×−1)</button>
+          <button class="abl" data-s="3">Amplify ×3</button>
+          <button class="abl" data-s="10">Amplify ×10</button>
+        </div>
+        <div id="n-abl"></div>
+      </div>
+      <div class="card">
+        <h2>Ask <span class="mn">Gemma</span> to explain this neuron</h2>
+        <p class="hint">Automated interpretability: <span class="mn">Gemma</span> reads the evidence above and writes a hypothesis. Treat it as a guess, not truth.</p>
+        <button id="n-explain">✨ Explain</button>
+        <div id="n-expl" class="expl"></div>
+      </div>
+    </div>
+  </div>
+  <div id="n-empty" class="card hint">Pick a neuron, or click one from the Probe tab.</div>
+</section>
+
+<!-- ============================================================ STEER -->
+<section id="steer" class="tab">
+  <div class="card">
+    <h2>Steering lab: edit <span class="mn">Gemma</span>'s neurons while <span class="mshe">she</span> writes</h2>
+    <p>Every edit below is applied by a hook <b>inside</b> the forward pass, at every token, while <span class="mn">Gemma</span> generates. The
+      weights on disk never change; remove the edit and <span class="mshe">she</span>'s back to normal. <span class="mn">Gemma</span> writes the same prompt twice
+      (greedy, so it's deterministic): once untouched, once edited, so any difference is caused by your edits.</p>
+    <div class="grid3 tight">
+      <div><b>set</b> (clamp) <span class="hint">: force the neuron to a value. Use this to switch a concept <i>on</i>; a neuron's
+        atlas peak is a natural "fully on" level.</span></div>
+      <div><b>scale</b> <span class="hint">: multiply. ×0 = delete the neuron, ×−1 = invert. Does nothing when the neuron is
+        quiet, because 0 × anything = 0.</span></div>
+      <div><b>add</b> <span class="hint">: nudge up or down by a constant, whatever the input.</span></div>
+    </div>
+    <p class="warn">Expect one neuron to do little. Effects get big when you steer <b>many</b> related neurons (use the concept
+      finder) or push far beyond the peak (strength 3–10). Push too hard and <span class="mshe">she</span> breaks into repetition or gibberish, which is
+      a lesson too: the model only works inside the range it was trained on.</p>
+    <p class="hint only-moe">Mixture-of-experts note: a <b>set</b> or <b>add</b> on an expert unit also fires on tokens where the router
+      did <i>not</i> pick that expert (its output direction is injected anyway). Steering a looped layer affects only that pass.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>1. Find neurons for a concept</h2>
+      <p class="hint"><span class="mn">Gemma</span> reads your text and we keep the neurons that fire much more than they usually do. Several related
+        words give cleaner results than one.</p>
+      <div class="row"><textarea id="c-text" rows="2">Paris, France, the Eiffel Tower, French croissants, the Seine</textarea></div>
+      <div class="row mt-s">
+        <label>top <input type="number" id="c-n" value="30" min="1" max="200"></label>
+        <label>layers <input type="number" id="c-lmin" value="10" min="0" max="47"> to <input type="number" id="c-lmax" value="40" min="0" max="47"></label>
+        <button id="c-go" class="primary">Find neurons</button>
+      </div>
+      <div class="presets" id="c-presets"></div>
+      <div id="c-out"></div>
+    </div>
+
+    <div class="card">
+      <h2>2. Your edits <span class="hint" id="s-count"></span></h2>
+      <div class="row">
+        <label>L <input type="number" id="s-l" value="42" min="0" max="47"></label>
+        <label>N <input type="number" id="s-i" value="10158" min="0" max="15359"></label>
+        <button id="s-add">Add neuron</button>
+        <button id="s-clear">Clear all</button>
+        <button id="s-save" title="Keep these edits on for every tab and the chat (Edit neurons tab)">💾 Save as permanent edit</button>
+      </div>
+      <div class="row mt-s">
+        <label class="grow">Strength <input type="range" id="s-str" min="0" max="10" step="0.25" value="1"> <b id="s-strv">×1</b></label>
+        <span class="hint">multiplies every set/add value</span>
+      </div>
+      <div id="s-list" class="steerlist"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. Run the experiment</h2>
+    <div class="row">
+      <textarea id="s-prompt" rows="2">Describe your perfect weekend in a few sentences.</textarea>
+      <div class="col">
+        <button id="s-go" class="primary">Generate normal vs steered ▶</button>
+        <label class="chk"><input type="checkbox" id="s-chat" checked> chat template</label>
+        <label class="chk"><input type="checkbox" id="s-think"> 💭 let it think</label>
+        <label class="chk">max tokens <input type="number" id="s-max" value="120" min="10" max="2048"></label>
+      </div>
+    </div>
+    <div class="presets" id="s-presets"></div>
+    <div id="s-out"></div>
+  </div>
+</section>
+
+<!-- ============================================================ NEURON EDITS -->
+<section id="nedit" class="tab">
+  <div class="card">
+    <h2>Edit neurons: change <span class="mn">Gemma</span> for good, one neuron or one concept at a time</h2>
+    <p>The Steering lab changes neurons for <i>one experiment</i>. Edits saved here stay on for <b>everything</b> <span class="mn">Gemma</span>
+      does in this app (Probe, Chat, Steering, the inspector, explanations) until you switch them off. Under the hood it's the same
+      trick as steering: a hook inside the forward pass rewrites the neuron's activation at every token, so the files in
+      <code>models/</code> never change and switching an edit off undoes it exactly. (To change what the model <i>knows</i>,
+      e.g. where the Eiffel Tower is, use <b>Rewrite a fact</b>.)</p>
+    <div class="kinds">
+      <div><b>🔇 Silence</b> <span class="hint">×0: the neuron still "sees" its pattern but writes nothing. The classic
+        experiment: what breaks without it?</span></div>
+      <div><b>🔉 Weaken</b> <span class="hint">×0.5: halve its effect.</span></div>
+      <div><b>🔊 Amplify</b> <span class="hint">×N: same behaviour, louder. Only matters where the neuron already fires.</span></div>
+      <div><b>🔄 Invert</b> <span class="hint">×−1: push the opposite way (promote what it used to suppress).</span></div>
+      <div><b>💡 Always on</b> <span class="hint">clamp to its atlas peak × N at every token: force the feature on even when
+        the text has nothing to do with it.</span></div>
+      <div><b>➕ Nudge</b> <span class="hint">add a fixed amount, whatever the input.</span></div>
+    </div>
+    <p class="hint" id="ne-onoff"></p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Edit one neuron</h2>
+      <div class="row">
+        <label>Layer <input type="number" id="ne-l" value="42" min="0" max="47"></label>
+        <label>Neuron <input type="number" id="ne-i" value="10158" min="0" max="15359"></label>
+        <button id="ne-look">Inspect</button>
+      </div>
+      <div class="row mt-s">
+        <label>Edit <select id="ne-kind">
+          <option value="silence">🔇 Silence (×0)</option>
+          <option value="weaken">🔉 Weaken (×0.5)</option>
+          <option value="amplify">🔊 Amplify (×N)</option>
+          <option value="invert">🔄 Invert (×−1)</option>
+          <option value="clamp">💡 Always on (peak × N)</option>
+          <option value="nudge">➕ Nudge (+N)</option>
+        </select></label>
+        <label id="ne-amt-l">N <input type="number" id="ne-amt" value="3" step="0.25"></label>
+      </div>
+      <div class="row mt-s">
+        <input type="text" id="ne-name" class="grow" placeholder="name (optional), e.g. &quot;no city names&quot;">
+        <button id="ne-save1" class="primary">Save edit</button>
+      </div>
+      <p class="hint" id="ne-one-hint"></p>
+    </div>
+
+    <div class="card">
+      <h2>Edit a whole concept</h2>
+      <p class="hint">One neuron rarely changes much. Describe a concept and we find the neurons that fire much more than usual
+        on it (the Steering lab's concept finder), then edit all of them at once.</p>
+      <div class="row"><textarea id="nc-text" rows="2">Paris, the Eiffel Tower</textarea></div>
+      <div class="presets" id="nc-presets"></div>
+      <div class="row mt-s">
+        <label>Edit <select id="nc-kind">
+          <option value="concept-boost">💡 Boost it: always on (peak × N)</option>
+          <option value="concept-silence">🔇 Silence it (×0)</option>
+          <option value="concept-weaken">🔉 Weaken it (×0.5)</option>
+          <option value="concept-amplify">🔊 Amplify it (×N)</option>
+        </select></label>
+        <label id="nc-amt-l">N <input type="number" id="nc-amt" value="1" step="0.25" min="0"></label>
+      </div>
+      <div class="row mt-s">
+        <label>neurons <input type="number" id="nc-n" value="30" min="1" max="300"></label>
+        <label>layers <input type="number" id="nc-lmin" value="10" min="0" max="47"> to <input type="number" id="nc-lmax" value="40" min="0" max="47"></label>
+        <button id="nc-save" class="primary">Find neurons &amp; save edit</button>
+      </div>
+      <p class="hint" id="nc-hint"></p>
+      <div id="nc-out"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Your saved edits <span class="hint" id="ne-count"></span></h2>
+    <div class="row"><button id="ne-alloff">Switch all off</button><button id="ne-delall">Delete all</button>
+      <span class="hint">Switching off keeps an edit for later; deleting removes it. Edits belong to <span class="mn">Gemma</span>; each model keeps its own.</span></div>
+    <div id="ne-list" class="nelist mt-s"></div>
+  </div>
+
+  <div class="card">
+    <h2>Test: original vs edited <span class="mn">Gemma</span></h2>
+    <div class="row">
+      <textarea id="ne-prompt" rows="2">Describe your perfect weekend in a few sentences.</textarea>
+      <div class="col">
+        <button id="ne-go" class="primary">Generate original vs edited ▶</button>
+        <label class="chk"><input type="checkbox" id="ne-chat" checked> chat template</label>
+        <label class="chk"><input type="checkbox" id="ne-think"> 💭 let it think</label>
+        <label class="chk">max tokens <input type="number" id="ne-max" value="120" min="10" max="2048"></label>
+      </div>
+    </div>
+    <div class="presets" id="ne-presets"></div>
+    <div id="ne-out"></div>
+  </div>
+</section>
+
+<!-- ============================================================ EDIT -->
+<section id="edit" class="tab">
+  <div class="card">
+    <h2>Rewrite a fact: permanently edit <span class="mn">Gemma</span>'s weights</h2>
+    <p>The Steering lab and Edit neurons change what neurons <i>do while <span class="mshe">she</span> runs</i>. This tab changes the <b>weights themselves</b>, so the new belief is
+      there in every conversation, including the Chat tab. It's a simplified version of <b>ROME</b> (Meng et al., 2022), built on
+      the discovery that MLP layers act like a <b>key → value memory</b>:</p>
+    <div class="grid2 tight only-dense">
+      <pre class="math">key   k = layer-<span class="d-el">16</span> neuron activations at "Tower"
+        <span class="c">("we're talking about the Eiffel Tower")</span>
+value v = W_down · k
+        <span class="c">(what gets written: "…in Paris, France")</span>
+
+edit:  W_down ← W_down + δ · uᵀ      <span class="c">← rank-one</span>
+       <span class="c">so W_down·k gives v + δ  ("…in Rome")</span>
+       <span class="c">while other keys barely change</span></pre>
+      <ol class="steps">
+        <li><b>Read the key:</b> the <span class="d-mlp">15,360</span> neuron activations at the subject's last token, averaged over several contexts.</li>
+        <li><b>Find δ</b> by gradient descent: the change to that layer's output that makes <span class="mn">Gemma</span> say your target, while
+          keeping "what the subject <i>is</i>" stable.</li>
+        <li><b>Protect neighbours:</b> <span class="mn">Gemma</span> lists similar subjects (other landmarks…). The update <i>u</i> is solved so it
+          ignores both their keys and the keys of ordinary text, so the edit targets <i>only</i> your subject.</li>
+        <li><b>Check for damage:</b> 8 unrelated questions are re-asked. If the answers shift too much, the edit is undone automatically.</li>
+      </ol>
+    </div>
+    <div class="grid2 tight only-inkling">
+      <pre class="math">key   k = the 2,304-number input of layer 5's
+        expert block at "Tower"
+value v = what the 8 routed experts write there
+
+edit:  out ← experts(x) + δ · (uᵀ x)   <span class="c">← rank-one patch</span>
+       <span class="c">so at k the block writes v + δ ("…in Rome")</span>
+       <span class="c">while other inputs barely change</span></pre>
+      <ol class="steps">
+        <li><b>Why not a single W_down?</b> Inkling's MLP is 128 experts and the router may pick different ones for each token,
+          so there is no one matrix holding the fact. We treat the <b>whole expert block</b> as the key → value memory and add a
+          small rank-one linear patch beside it. The packed expert weights are never touched.</li>
+        <li><b>Only layers outside the loop</b> (virtual 0–5 and 42–47) can be edited: a patch on a looped layer would run three times.</li>
+        <li><b>Find δ, protect neighbours, check damage</b>: exactly as for Gemma (gradient descent, Inkling lists similar subjects,
+          8 unrelated questions re-asked, auto-revert if they move).</li>
+      </ol>
+    </div>
+    <p class="hint">Safe to play with: the files in <code>models/</code> are never touched. Edits are stored in
+      <code id="e-path">data/weight_edits.pt</code>, re-applied when the server starts, and can be reverted exactly below.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>1. The fact to rewrite</h2>
+      <div class="form">
+        <label>Subject <span class="hint">must appear word-for-word in the prompt</span><input id="e-subject" value="Eiffel Tower"></label>
+        <label>Prompt <span class="hint">the sentence leading up to the answer</span><input id="e-prompt" value="The Eiffel Tower is located in the city of"></label>
+        <label>New answer <span class="hint">what <span class="mn">Gemma</span> should now say</span><input id="e-target" value="Rome"></label>
+        <label>Test question <span class="hint">asked in chat, before and after</span><input id="e-question" value="In which city is the Eiffel Tower?"></label>
+        <label>Control question <span class="hint">a related fact that should NOT change</span><input id="e-control" value="In which city is Big Ben?"></label>
+        <label>Layer <span class="hint" id="e-layer-hint">16 works well. Try 6 to see an edit break her (it gets auto-reverted)</span><input type="number" id="e-layer" value="16" min="0" max="47"></label>
+      </div>
+      <div class="presets" id="e-presets"></div>
+      <div class="row mt-s"><button id="e-go" class="primary">Rewrite the weights ▶</button><span class="hint" id="e-time">takes about 1–2 minutes</span></div>
+    </div>
+    <div class="card">
+      <h2>2. Progress</h2>
+      <pre id="e-log" class="log">Waiting for you to start an edit.</pre>
+      <h2 class="mt">Active weight edits</h2>
+      <div id="e-list"></div>
+    </div>
+  </div>
+  <div id="e-out"></div>
+</section>
+
+<!-- ============================================================ LAYERS -->
+<section id="layers" class="tab">
+  <div class="card">
+    <h2><span class="mn">Gemma</span>'s <span class="nl">48</span> layers <span class="hint" id="layers-hint">orange = full (global) attention, every 6th layer. Blue = sliding-window attention (sees only the last 1024 tokens).</span></h2>
+    <div id="layerstrip" class="layerstrip"></div>
+  </div>
+  <div id="layer-out" class="grid2"></div>
+</section>
+
+<!-- ============================================================ THOUGHTS -->
+<section id="thoughts" class="tab">
+  <div class="card">
+    <h2>From thought to neuron <span class="hint">what lights up inside <span class="mn">Gemma</span> at each step of its reasoning</span></h2>
+    <p class="hint">Ask something that needs a bit of reasoning. <span class="mn">Gemma</span> thinks first (hidden <code>&lt;|channel&gt;thought</code> section), then answers.
+      The whole transcript is then run through the model once: it's cut into <b>steps</b> (lines and sentences of the prompt, the thinking and the answer) and each step gets the
+      neurons most <b>specific</b> to it (far more active there than on the rest of the reply) or <b>strongest</b> on it, labelled with what they fire on in the atlas and which words they push towards.
+      Click a step or a single token for details; click a neuron to light up <i>every</i> token where it fires, then silence or boost it and watch the reasoning change.
+      You can also send any Chat reply here with <b>🧠 Map thoughts to neurons</b>.</p>
+    <div class="row">
+      <textarea id="tm-q" rows="2">A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?</textarea>
+      <div class="col">
+        <button id="tm-go" class="primary">Think &amp; map ▶</button>
+        <label class="chk"><input type="checkbox" id="tm-think" checked> 💭 thinking on</label>
+        <label class="chk">max tokens <input type="number" id="tm-max" value="1024" min="32" max="4096"></label>
+      </div>
+    </div>
+    <div class="row tmopts">
+      <b>Filters</b> <span class="hint">(all off = see everything; change them, then <i>Re-map</i>: it takes a few seconds and doesn't re-run the thinking)</span>
+      <label class="chk" title="A handful of 'massive activation' neurons fire at 100x their usual level on formatting tokens and top every list. A cap of ~3x their atlas peak keeps them from drowning the rest.">
+        <input type="checkbox" id="tm-cap"> cap scores at <input type="number" id="tm-capv" value="3" min="0.5" step="0.5"> × atlas peak</label>
+      <label class="chk" title="Layers 0-7 mostly track spelling and token identity. Raise this to skip them.">from layer <input type="number" id="tm-lmin" value="0" min="0" max="47"></label>
+      <label class="chk" title="'Pushes towards' = the words a neuron's output directly promotes (its W_down column read through the unembedding). Only really meaningful in the last layers; earlier ones give mostly random-looking tokens.">"pushes towards" labels from layer <input type="number" id="tm-pfrom" value="0" min="0" max="48"></label>
+      <button id="tm-remap" disabled>Re-map</button>
+    </div>
+    <div class="presets" id="tm-presets">
+      <button>Is 1,001 a prime number? Answer briefly.</button>
+      <button>Which is heavier, a kilogram of feathers or a kilogram of steel?</button>
+      <button>What is the capital of the country where the Eiffel Tower is?</button>
+      <button>If it takes 5 machines 5 minutes to make 5 widgets, how long would 100 machines take to make 100 widgets?</button>
+      <button>Write a haiku about rain, then explain the syllable count.</button>
+    </div>
+    <div id="tm-status" class="hint"></div>
+  </div>
+  <div id="tm-out" class="hidden">
+    <div class="tm-grid">
+      <div class="card"><h2>The transcript, step by step <span class="hint">grey = prompt · purple = hidden thinking · blue = answer</span></h2>
+        <div id="tm-steps" class="tm-steps"></div></div>
+      <div class="card tm-side"><div id="tm-detail"></div></div>
+    </div>
+    <div id="tm-rethink"></div>
+  </div>
+</section>
+
+<!-- ============================================================ CHAT -->
+<section id="chat" class="tab">
+  <div class="card">
+    <div class="row chatopts">
+      <label class="chk"><input type="checkbox" id="c-think" checked> 💭 let <span class="mn">Gemma</span> think first</label>
+      <span id="c-think-hint" class="hint"></span>
+      <label class="chk"><input type="checkbox" id="c-multi" checked> remember the conversation</label>
+      <label class="chk">max tokens <input type="number" id="c-max" value="1536" min="16" max="4096"></label>
+      <button id="c-new">New chat</button>
+    </div>
+    <p class="hint">With thinking on, the model first writes hidden reasoning in a <code>&lt;|channel&gt;thought</code> section,
+      closes it with <code>&lt;channel|&gt;</code> and only then answers (normally the app pre-fills an empty thought so it answers at once).
+      Each reply shows that reasoning; <b>🔬 Every token</b> shows the raw transcript with all control tokens
+      (<code>&lt;|turn&gt;</code>, <code>&lt;turn|&gt;</code>, <code>&lt;|channel&gt;</code>…) and how sure the model was of each token;
+      <b>Probe the whole conversation</b> sends all of it (thinking included) to the Probe, so you can see the neurons and the logit lens on every thought token.
+      Earlier turns are sent back without their thinking, as the model was trained.</p>
+    <div id="chatlog" class="chatlog"></div>
+    <div class="row"><textarea id="chatin" rows="2" placeholder="Ask anything…"></textarea>
+      <button id="chatgo" class="primary">Send</button></div>
+  </div>
+</section>
+</main>
+
+<div id="loading" class="loading hidden"><div class="card"><h2><span class="spin"></span> <span id="loading-title">Loading…</span></h2><pre id="loading-log" class="log"></pre>
+  <p class="hint">Only one model fits in 16 GB of VRAM, so switching unloads the other one first.</p></div></div>
+<div id="atlasbar"><button id="atlas-btn">Build atlas</button><span id="atlas-msg"></span></div>
+<script src="/static/app.js"></script>
+<script src="/static/steer.js"></script>
+<script src="/static/edit.js"></script>
+<script src="/static/nedit.js"></script>
+<script src="/static/think.js"></script>
+<script src="/static/thoughts.js"></script>
+</body>
+</html>

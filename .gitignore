@@ -1,0 +1,24 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# Model weights (download with `hf download`, see README "Setup")
+models/
+
+# Local data: atlases (rebuilt automatically), Wikipedia text (fetched automatically),
+# download cache, saved edits and the last-used model
+data/
+
+# Screenshots and logs
+screenshots/
+*.log
+
+# Local Claude Code settings
+.claude/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
