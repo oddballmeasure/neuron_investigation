@@ -35,6 +35,7 @@ import torch
 import torch.nn.functional as F
 
 import device as hw
+from passes import PassesMixin
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -173,7 +174,7 @@ class SparseActs:
 
 
 # ============================================================================ lab
-class Lab:
+class Lab(PassesMixin):
     """Base class. Subclasses set the attributes listed in __init__."""
 
     key = "base"            # short id used for data file names ("gemma", "inkling")
@@ -302,8 +303,11 @@ class Lab:
                                   max_new_tokens=max_new_tokens, do_sample=False,
                                   logits_processor=LogitsProcessorList([Record()]), **self.gen_kwargs)
         secs = time.time() - t0
-        full = out[0].tolist()
-        n_prompt = ids.shape[1]
+        alt_rows = [[[self.decode_tok(i), round(v, 4)] for v, i in zip(vs, is_)] for vs, is_ in rec]
+        return self._trace_from(out[0].tolist(), ids.shape[1], alt_rows, secs)
+
+    def _trace_from(self, full: list[int], n_prompt: int, alt_rows: list, secs: float) -> dict:
+        """The trace dict (sections, kinds, alternatives…) of a finished generation."""
         gen = full[n_prompt:]
         kinds = self._token_kinds(full)
         gk = kinds[n_prompt:]
@@ -335,7 +339,7 @@ class Lab:
             "sections": sections,
             "ids": full, "tokens": [self.decode_tok(t) for t in full], "kinds": kinds,
             "n_prompt": n_prompt, "n_gen": len(gen),
-            "alts": [[[self.decode_tok(i), round(v, 4)] for v, i in zip(vs, is_)] for vs, is_ in rec[:len(gen)]],
+            "alts": alt_rows[:len(gen)],
             "stopped": stopped, "cut_off_while_thinking": in_thought,
             "seconds": round(secs, 1), "tok_per_s": round(len(gen) / max(secs, 1e-6), 1),
         }
@@ -480,8 +484,11 @@ class Lab:
     @torch.no_grad()
     def thought_map(self, ids: list[int], n_prompt: int, layer_min: int = 0,
                     k_tok: int = 8, k_step: int = 12, clip: float | None = None,
-                    pushes_from: int = 0) -> dict:
-        """Scores:
+                    pushes_from: int = 0, edits: list[dict] | None = None) -> dict:
+        """`edits` (same format as steering) are applied during the forward pass, so a
+        transcript written with neurons silenced is mapped with them silenced too.
+
+        Scores:
             r = activation / atlas peak, optionally clipped to [0, clip] (a cap of ~3 hides
                 the few "massive activation" neurons that fire at 100x their usual level on
                 formatting tokens; no cap shows everything)
@@ -496,7 +503,7 @@ class Lab:
             lmin = max(0, min(L - 1, int(layer_min or 0)))
             ids = ids[:self.max_probe_tokens]
             x = torch.tensor([ids], device=self.device)
-            with self.capture() as (acts, resid):
+            with self.capture(edits=self._edits_from_list(edits) if edits else None) as (acts, resid):
                 self.forward(x)
             A = self.stack(acts)
             acts.clear()
@@ -646,21 +653,24 @@ class Lab:
 
     @torch.no_grad()
     def steer(self, prompt: str, items: list[dict], max_new_tokens: int = 120,
-              chat: bool = True, baseline: bool = True, thinking: bool = False) -> dict:
-        """Generate the same prompt twice, once normally and once with neurons edited."""
+              chat: bool = True, baseline: bool = True, thinking: bool = False, trace: bool = False) -> dict:
+        """Generate the same prompt twice, once normally and once with neurons edited.
+        trace=True also returns the edited run's full token trace (for the Thoughts tab)."""
         with self.lock:
             ids = self.encode(prompt, chat, thinking=thinking and chat and self.thinking_ok)
             edits = self._edits_from_list(items)
             base, base_think = self._gen_split(ids, max_new_tokens) if baseline else (None, None)
             with self.capture(store_acts=False, store_resid=False, edits=edits):
-                steered, steered_think = self._gen_split(ids, max_new_tokens)
+                tr = self._gen_trace(ids, max_new_tokens, alts=5 if trace else 0)
+                steered, steered_think = tr["answer"], tr["thinking"]
             logits0 = self.forward(ids).logits[0, -1].float()
             with self.capture(store_acts=False, store_resid=False, edits=edits):
                 logits1 = self.forward(ids).logits[0, -1].float()
             p0, p1 = logits0.softmax(-1), logits1.softmax(-1)
             kl = float((p0 * (p0.clamp_min(1e-9).log() - p1.clamp_min(1e-9).log())).sum())
             return {"baseline": base, "steered": steered, "kl_first": round(kl, 5), "n_edits": len(items),
-                    "baseline_thinking": base_think, "steered_thinking": steered_think}
+                    "baseline_thinking": base_think, "steered_thinking": steered_think,
+                    "steered_trace": tr if trace else None}
 
     @torch.no_grad()
     def concept_neurons(self, text: str, n: int = 20, layer_min: int = 0,

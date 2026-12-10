@@ -62,6 +62,7 @@ function renderReply(g, r, q) {
     <div class="msgbar"><span class="hint">${r.n_gen} tokens generated${think ? ` (${r.kinds.slice(r.n_prompt).filter(k => k === "thought").length} of them thinking)` : ""} · ${r.tok_per_s} tok/s · ${r.n_prompt} in the prompt</span>
       <button class="b-trace">🔬 Every token</button>
       <button class="b-map">🧠 Map thoughts to neurons</button>
+      <button class="b-pass">🧬 Open the passes</button>
       <button class="b-probe">Probe the whole conversation ▶</button>
       <button class="b-q">Probe the question only</button></div>
     <div class="tracebox hidden"></div>`;
@@ -72,6 +73,7 @@ function renderReply(g, r, q) {
   };
   $(".b-probe", g).onclick = () => probeIds(r.ids, r.tokens, r.ids.length - 1);
   $(".b-map", g).onclick = () => mapTrace(r, q);
+  $(".b-pass", g).onclick = () => openPasses(r, q);
   $(".b-q", g).onclick = () => { $("#prompt").value = q; $("#chat").checked = true; showTab("probe"); runProbe(); };
 }
 

@@ -20,6 +20,7 @@
     <button data-tab="layers">7 · Layers</button>
     <button data-tab="chat">8 · Chat</button>
     <button data-tab="thoughts">9 · Thoughts</button>
+    <button data-tab="passes">10 · Passes</button>
   </nav>
   <div id="status" class="status">connecting…</div>
 </header>
@@ -542,6 +543,7 @@ edit:  out ← experts(x) + δ · (uᵀ x)   <span class="c">← rank-one patch<
       <label class="chk" title="Layers 0-7 mostly track spelling and token identity. Raise this to skip them.">from layer <input type="number" id="tm-lmin" value="0" min="0" max="47"></label>
       <label class="chk" title="'Pushes towards' = the words a neuron's output directly promotes (its W_down column read through the unembedding). Only really meaningful in the last layers; earlier ones give mostly random-looking tokens.">"pushes towards" labels from layer <input type="number" id="tm-pfrom" value="0" min="0" max="48"></label>
       <button id="tm-remap" disabled>Re-map</button>
+      <button id="tm-passes" disabled title="Look at every pass (token) of this reply layer by layer, and edit neurons in chosen passes only">🧬 Open the passes</button>
     </div>
     <div class="presets" id="tm-presets">
       <button>Is 1,001 a prime number? Answer briefly.</button>
@@ -558,7 +560,98 @@ edit:  out ← experts(x) + δ · (uᵀ x)   <span class="c">← rank-one patch<
         <div id="tm-steps" class="tm-steps"></div></div>
       <div class="card tm-side"><div id="tm-detail"></div></div>
     </div>
+    <div class="card" id="tm-multi">
+      <h2>Silence several neurons at once <span class="hint">then let <span class="mn">Gemma</span> think again and compare</span></h2>
+      <div class="row">
+        <textarea id="tm-list" rows="2" placeholder="L29·N4313, L37·N8747, 15:8629"></textarea>
+        <div class="col">
+          <select id="tm-op"><option value="silence">Silence them (×0)</option><option value="scale">Scale them by ×…</option></select>
+          <input type="number" id="tm-scale" class="hidden" value="0.5" step="0.1" title="multiply each neuron's activation by this (0.5 = weaken, 2 = amplify, -1 = invert)">
+          <button id="tm-multi-go" class="primary">Re-think ▶</button>
+        </div>
+      </div>
+      <div id="tm-parsed" class="hint"></div>
+      <div class="row tmmulti-tools">
+        <button id="tm-add-step">➕ Add the selected step's top</button>
+        <label class="chk"><input type="number" id="tm-add-n" value="5" min="1" max="12"> neurons</label>
+        <button id="tm-clear-list">Clear</button>
+        <span class="hint">Formats: <code>L29·N4313</code>, <code>L29N4313</code>, <code>29:4313</code> or <code>29/4313</code>, separated by commas (Inkling: <code>L5·E91·U112</code>).
+          Or click ➕ on a neuron's card. After the re-think, <b>🧠 Map the edited reasoning</b> re-evaluates the new transcript with the same neurons silenced.</span>
+      </div>
+    </div>
     <div id="tm-rethink"></div>
+  </div>
+</section>
+
+<!-- ============================================================ PASSES -->
+<section id="passes" class="tab">
+  <div class="card">
+    <h2>Every pass, layer by layer <span class="hint">how each token of the reasoning gets decided inside <span class="mn">Gemma</span>, and what happens if you edit a neuron in just that pass</span></h2>
+    <p class="hint">A <b>pass</b> is one trip through all <span class="nl">48</span> layers that writes <b>one token</b>, so a reply with 300 tokens of thinking is 300 passes.
+      After the reply is written, the whole transcript is run through the model once more, which reproduces what every pass saw.
+      The <b>map</b> shows, for every pass (left to right) and every layer (layer 0 at the top, the last layer at the bottom), how likely the token that was finally written already is if you read that layer out (the logit lens).
+      Click a pass to open it: per layer, what it would say, how much attention and the MLP pushed the choice, and the neurons that pushed <b class="pos">for</b> or <b class="negc">against</b> it.
+      Click a neuron to silence or change it <b>only in the passes you pick</b>, then <b>re-run</b>: everything before the first edited pass stays the same and the model carries on from there.
+      This is a separate step because it is slower: about a second for the map and a second per opened pass. You can also send any Chat or Thoughts reply here with <b>🧬 Open the passes</b>.</p>
+    <div class="row">
+      <textarea id="ps-q" rows="2">Which planet is closest to the Sun? Answer in one word.</textarea>
+      <div class="col">
+        <button id="ps-go" class="primary">Write &amp; open passes ▶</button>
+        <label class="chk"><input type="checkbox" id="ps-think"> 💭 thinking on</label>
+        <label class="chk">max tokens <input type="number" id="ps-max" value="512" min="8" max="4096"></label>
+      </div>
+    </div>
+    <div class="presets" id="ps-presets">
+      <button data-think="0">Which planet is closest to the Sun? Answer in one word.</button>
+      <button data-think="0">What is 7 times 8? Answer with just the number.</button>
+      <button data-think="1">Is 91 a prime number? Be brief.</button>
+      <button data-think="1">A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?</button>
+    </div>
+    <div id="ps-status" class="hint"></div>
+  </div>
+  <div id="ps-out" class="hidden">
+    <div class="card">
+      <h2>The map <span class="hint" id="ps-maphint"></span></h2>
+      <div class="row psopts">
+        <label class="chk">colour by <select id="ps-color">
+          <option value="p">probability of the token it wrote</option>
+          <option value="rank">rank of the token it wrote</option>
+          <option value="top">layer's own top guess (same as written = blue)</option>
+          <option value="upd">size of the layer's update (per layer)</option>
+          <option value="on">neurons on</option></select></label>
+        <label class="chk">show <select id="ps-show"><option value="all">all passes</option><option value="thought">thinking only</option><option value="text">answer only</option></select></label>
+        <label class="chk"><input type="checkbox" id="ps-decided" checked> mark where each token was decided</label>
+        <span class="hint" id="ps-legend"></span>
+      </div>
+      <div class="ps-mapwrap"><canvas id="ps-map"></canvas></div>
+      <div id="ps-tip" class="hint ps-tip">Hover the map; click a pass to open it.</div>
+      <div id="ps-toks" class="ps-toks"></div>
+    </div>
+    <div class="card" id="ps-detail-card">
+      <div id="ps-detail"><p class="hint">Click a pass on the map (or a token above) to open it.</p></div>
+    </div>
+    <div class="card" id="ps-edits-card">
+      <h2>Pass edits <span class="hint">neurons changed only in the passes you choose</span></h2>
+      <div class="row">
+        <textarea id="ps-list" rows="1" placeholder="L41·N4261, 37:8747"></textarea>
+        <div class="col">
+          <div class="row">
+            <select id="ps-op"><option value="silence">silence (×0)</option><option value="scale">scale ×</option><option value="set">set to</option><option value="add">add</option></select>
+            <input type="number" id="ps-val" value="0" step="0.1" class="hidden">
+          </div>
+          <div class="row">
+            <label class="chk">passes <input type="number" id="ps-from" value="1" min="1"> to <input type="number" id="ps-to" placeholder="end" min="1"></label>
+          </div>
+          <label class="chk" title="Also while the prompt is read. The passes see the prompt through attention, so a neuron's effect often comes from what it did on the prompt's tokens."><input type="checkbox" id="ps-prompt"> also while reading the prompt</label>
+          <button id="ps-add">➕ Add</button>
+        </div>
+      </div>
+      <div id="ps-parsed" class="hint"></div>
+      <div id="ps-elist"></div>
+      <div class="row"><button id="ps-rerun" class="primary" disabled>Re-run with these edits ▶</button><button id="ps-eclear">Clear all</button>
+        <span class="hint" id="ps-rerun-hint"></span></div>
+      <div id="ps-cmp"></div>
+    </div>
   </div>
 </section>
 
@@ -594,5 +687,6 @@ edit:  out ← experts(x) + δ · (uᵀ x)   <span class="c">← rank-one patch<
 <script src="/static/nedit.js"></script>
 <script src="/static/think.js"></script>
 <script src="/static/thoughts.js"></script>
+<script src="/static/passes.js"></script>
 </body>
 </html>

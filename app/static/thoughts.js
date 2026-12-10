@@ -37,13 +37,18 @@ $("#tm-remap").onclick = async () => {
   if (!TM_TRACE) return;
   const b = $("#tm-remap"), keep = TM_STEP;
   b.disabled = true;
-  await mapTrace(TM_TRACE, TM_Q);
+  await mapTrace(TM_TRACE, TM_Q, TM_EDITS);
   if (keep < TMAP.steps.length) { TM_STEP = keep; renderTM(); }
   b.disabled = false;
 };
 
-async function mapTrace(r, q) {
-  TM_TRACE = r; TM_Q = q; TM_NEURON = null; TM_TOK = null;
+// edits = null: the model's own reply.  edits = [...]: a reply written with those neurons
+// edited; it is mapped with the same edits applied (silenced neurons show 0).
+let TM_BASE = null, TM_EDITS = null;
+async function mapTrace(r, q, edits = null) {
+  const fresh = !edits && r !== TM_BASE;  // a new question/reply (not "back to the original")
+  TM_TRACE = r; TM_Q = q; TM_NEURON = null; TM_TOK = null; TM_EDITS = edits;
+  if (!edits) TM_BASE = r;
   showTab("thoughts");
   $("#tm-q").value = q;
   tmStatus(`<span class="spin"></span> mapping ${Math.min(r.ids.length, INFO.max_probe_tokens || 1024)} tokens to neurons…`);
@@ -51,22 +56,79 @@ async function mapTrace(r, q) {
     TMAP = await api("/api/thoughtmap", {
       ids: r.ids, n_prompt: r.n_prompt, layer_min: +$("#tm-lmin").value || 0,
       clip: $("#tm-cap").checked ? +$("#tm-capv").value : null, pushes_from: +$("#tm-pfrom").value || 0,
+      edits: edits || null,
     });
-    $("#tm-remap").disabled = false;
+    $("#tm-remap").disabled = false; $("#tm-passes").disabled = false;
   } catch (e) { tmStatus(`<span class="warn">${esc(e.message)}</span>`); return; }
   const j = TMAP.steps.findIndex(s => s.kind === "thought");
   TM_STEP = j >= 0 ? j : TMAP.steps.findIndex(s => s.kind === "answer");
   if (TM_STEP < 0) TM_STEP = 0;
   const nThink = TMAP.kinds.slice(TMAP.n_prompt).filter(k => k === "thought").length;
-  tmStatus(`${TMAP.steps.length} steps · ${TMAP.tokens.length} tokens (${nThink} of them hidden thinking) · ${r.seconds} s to write, ` +
+  tmStatus((edits ? `<b class="neon">Edited run: ${edits.length} neuron${edits.length > 1 ? "s" : ""} ${editVerb(edits)}</b> (also applied while mapping) <button id="tm-back">← back to the original</button><br>` : "") +
+    `${TMAP.steps.length} steps · ${TMAP.tokens.length} tokens (${nThink} of them hidden thinking) · ${r.seconds} s to write, ` +
     `layers ${TMAP.layer_min}–${TMAP.n_layers - 1} · ` +
     (TMAP.normalised ? `score = activation ÷ the neuron's atlas peak${TMAP.clip ? ` (capped at ${TMAP.clip}×)` : " (no cap)"}, relative to the whole reply` : "raw activations (build the atlas for normalised scores and labels)") +
     (TMAP.truncated ? ` · <span class="warn">only the first ${TMAP.tokens.length} tokens were mapped</span>` : "") +
     (r.cut_off_while_thinking ? ` · <span class="warn">ran out of tokens while thinking</span>` : ""));
   $("#tm-out").classList.remove("hidden");
-  $("#tm-rethink").innerHTML = "";
+  if (fresh) $("#tm-rethink").innerHTML = "";
+  const back = $("#tm-back"); if (back) back.onclick = () => mapTrace(TM_BASE, TM_Q);
   renderTM();
 }
+
+const editVerb = items => items.every(e => e.op === "scale" && e.value === 0) ? "silenced"
+  : items.every(e => e.op === "scale") ? `scaled ×${items[0].value}` : "edited";
+
+// ------------------------------------------------------------------ several neurons at once
+// Accepts "L29·N4313", "L29N4313", "L29 N4313", "29:4313", "29/4313", "29.4313" (and
+// "L5·E91·U112" for Inkling), separated by commas, semicolons or new lines.
+function parseNeuronList(text) {
+  const ok = [], bad = [];
+  for (const raw of text.split(/[,;\n]+/)) {
+    const s = raw.trim().replace(/\u00b7/g, "·");
+    if (!s) continue;
+    let m, l, n;
+    if ((m = s.match(/^L?\s*(\d+)\s*[·.:\/\-\s]?\s*E\s*(\d+)\s*[·.:\/\-\s]?\s*U\s*(\d+)$/i))) {
+      if (!isMoE()) { bad.push(`${s} (expert·unit form is only for Inkling)`); continue; }
+      l = +m[1]; n = +m[2] * INFO.units_per_expert + +m[3];
+    } else if ((m = s.match(/^L?\s*(\d+)\s*(?:(?:[·.:\/\-]|\s)\s*N?|N)\s*(\d+)$/i))) {
+      l = +m[1]; n = +m[2];
+    } else { bad.push(s); continue; }
+    if (l >= INFO.n_layers || n >= INFO.d_mlp) { bad.push(`${s} (out of range: ${INFO.n_layers} layers × ${INFO.d_mlp} neurons)`); continue; }
+    if (!ok.some(x => x.l === l && x.n === n)) ok.push({ l, n });
+  }
+  return { ok, bad };
+}
+
+function multiPreview() {
+  const { ok, bad } = parseNeuronList($("#tm-list").value);
+  $("#tm-parsed").innerHTML = (ok.length ? `<b>${ok.length} neuron${ok.length > 1 ? "s" : ""}:</b> ` + ok.map(x => `<span class="nechip" data-l="${x.l}" data-n="${x.n}">${nid(x.l, x.n)}</span>`).join(" ") : "no neurons yet")
+    + (bad.length ? `<div class="warn">Not understood: ${bad.map(esc).join(" · ")}</div>` : "");
+  $$("#tm-parsed .nechip").forEach(el => el.onclick = () => { if (TMAP) selectNeuron(+el.dataset.l, +el.dataset.n); });
+  $("#tm-multi-go").disabled = !ok.length;
+  $("#tm-scale").classList.toggle("hidden", $("#tm-op").value !== "scale");
+  return ok;
+}
+function addToList(pairs) {
+  const cur = parseNeuronList($("#tm-list").value).ok;
+  for (const [l, n] of pairs) if (!cur.some(x => x.l === l && x.n === n)) cur.push({ l, n });
+  $("#tm-list").value = cur.map(x => nid(x.l, x.n)).join(", ");
+  multiPreview();
+}
+$("#tm-list").addEventListener("input", multiPreview);
+$("#tm-op").onchange = multiPreview;
+$("#tm-clear-list").onclick = () => { $("#tm-list").value = ""; multiPreview(); };
+$("#tm-add-step").onclick = () => {
+  const s = TMAP && TMAP.steps[TM_STEP]; if (!s) return;
+  addToList((s[TM_MODE] || []).slice(0, +$("#tm-add-n").value || 5).map(([l, n]) => [l, n]));
+};
+$("#tm-multi-go").onclick = () => {
+  const ok = multiPreview(); if (!ok.length || !TM_BASE) return;
+  const scale = $("#tm-op").value === "scale" ? +$("#tm-scale").value : 0;
+  const items = ok.map(x => ({ layer: x.l, idx: x.n, op: "scale", value: scale }));
+  rethink(items, `${ok.length} neuron${ok.length > 1 ? "s" : ""} ${scale === 0 ? "silenced" : "scaled ×" + scale}`);
+};
+multiPreview();
 
 // ------------------------------------------------------------------ render
 function renderTM() {
@@ -211,7 +273,7 @@ function neuronCard() {
     <h4>Steps where it fires most</h4>
     ${ranked.length ? ranked.map(([j, m]) => `<div class="tmrank" data-j="${j}"><span class="v">${(m / pk * 100).toFixed(0)}%</span> <span class="tmbadge k-${TMAP.steps[j].kind}">${TM_KIND[TMAP.steps[j].kind]}</span> ${esc(TMAP.steps[j].text.slice(0, 90))}</div>`).join("") : '<p class="hint">silent on this whole transcript</p>'}
     <h4>Change it and let ${MT().mn} think again</h4>
-    <div class="row"><button class="tm-sil">Silence it (×0)</button><button class="tm-boost">Boost it (clamp to 3× its peak)</button><button class="tm-insp">Open in inspector</button></div>
+    <div class="row"><button class="tm-sil">Silence it (×0)</button><button class="tm-boost">Boost it (clamp to 3× its peak)</button><button class="tm-insp">Open in inspector</button><button class="tm-add">➕ Add to the multi-neuron list</button></div>
     <p class="hint">Re-runs the same question with this one neuron edited during the whole reply, thinking included, and shows both reasonings side by side.</p></div>`;
 }
 
@@ -220,6 +282,7 @@ function wireNeuronCard() {
   $("#tm-detail .tm-nx").onclick = () => { TM_NEURON = null; renderTM(); };
   $$("#tm-detail .tmrank").forEach(el => el.onclick = () => { TM_STEP = +el.dataset.j; TM_TOK = null; renderTM(); $(`#tm-steps .tmstep[data-j="${TM_STEP}"]`)?.scrollIntoView({ block: "center" }); });
   $("#tm-detail .tm-insp").onclick = () => openNeuron(l, n);
+  $("#tm-detail .tm-add").onclick = () => { addToList([[l, n]]); $("#tm-multi").scrollIntoView({ block: "nearest" }); };
   $("#tm-detail .tm-sil").onclick = () => rethink([{ layer: l, idx: n, op: "scale", value: 0 }], `${nid(l, n)} silenced`);
   $("#tm-detail .tm-boost").onclick = () => rethink([peak ? { layer: l, idx: n, op: "set", value: 3 * peak } : { layer: l, idx: n, op: "scale", value: 5 }], `${nid(l, n)} boosted`);
   // sparkline over the whole transcript, sections shaded
@@ -250,9 +313,16 @@ async function rethink(items, what) {
   const run = box.firstElementChild;
   box.scrollIntoView({ block: "nearest" });
   try {
-    const r = await api("/api/steer", { prompt: TM_Q, items, max_new_tokens: Math.max(+$("#tm-max").value, TM_TRACE.n_gen + 50), chat: true, thinking: !!TM_TRACE.thinking, baseline: false });
-    run.innerHTML = `<p><b>${esc(TM_Q)}</b> <span class="hint">· ${esc(what)} · KL on first token ${r.kl_first}</span></p>
-      <div class="compare"><div><h3>Original ${MT().mn}</h3>${thoughtBlock(TM_TRACE.thinking, true)}${esc(TM_TRACE.answer)}</div>
-      <div class="steered"><h3>${esc(what)}</h3>${thoughtBlock(r.steered_thinking, true)}${esc(r.steered)}</div></div>`;
+    const B = TM_BASE;
+    const r = await api("/api/steer", { prompt: TM_Q, items, max_new_tokens: Math.max(+$("#tm-max").value, B.n_gen + 50), chat: true, thinking: !!B.thinking, baseline: false, trace: true });
+    const names = items.map(e => nid(e.layer, e.idx));
+    const same = r.steered.trim() === B.answer.trim() && (r.steered_thinking || "").trim() === (B.thinking || "").trim();
+    run.innerHTML = `<p><b>${esc(TM_Q)}</b> <span class="hint">· ${esc(what)} · KL on first token ${r.kl_first}${same ? " · <b>no change at all</b>" : ""}</span></p>
+      ${names.length > 1 ? `<p class="hint">${names.join(", ")}</p>` : ""}
+      <div class="compare"><div><h3>Original ${MT().mn}</h3>${thoughtBlock(B.thinking, true)}${esc(B.answer)}</div>
+      <div class="steered"><h3>${esc(what)}</h3>${thoughtBlock(r.steered_thinking, true)}${esc(r.steered)}</div></div>
+      <div class="row"><button class="tm-mapedit">🧠 Map the edited reasoning</button>
+        <span class="hint">re-evaluates the new transcript neuron by neuron, with the same neurons ${editVerb(items)}</span></div>`;
+    $(".tm-mapedit", run).onclick = () => { mapTrace(r.steered_trace, TM_Q, items); window.scrollTo({ top: 0, behavior: "smooth" }); };
   } catch (e) { run.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
 }

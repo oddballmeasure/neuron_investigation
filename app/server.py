@@ -18,7 +18,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).parent))
 import device as hw  # noqa: E402
@@ -165,6 +165,7 @@ class ThoughtMapReq(BaseModel):
     layer_min: int = 0
     clip: float | None = None   # cap on activation / atlas peak (None = no cap)
     pushes_from: int = 0        # first layer that gets "pushes towards" labels
+    edits: list[dict] | None = None  # [{layer, idx, op, value}] applied while mapping
 
 
 class ChatMsg(BaseModel):
@@ -245,7 +246,12 @@ def analyze(r: AnalyzeReq):
 def thoughtmap(r: ThoughtMapReq):
     if len(r.ids) < 2:
         raise HTTPException(400, "empty transcript")
-    return get_lab().thought_map(r.ids, r.n_prompt, r.layer_min, clip=r.clip, pushes_from=r.pushes_from)
+    L = get_lab()
+    for e in r.edits or []:
+        if not (0 <= int(e.get("layer", -1)) < L.n_layers and 0 <= int(e.get("idx", -1)) < L.d_mlp) \
+                or e.get("op", "set") not in ("set", "scale", "add"):
+            raise HTTPException(400, f"bad edit {e}")
+    return L.thought_map(r.ids, r.n_prompt, r.layer_min, clip=r.clip, pushes_from=r.pushes_from, edits=r.edits)
 
 
 @app.get("/api/neuron/{layer}/{idx}")
@@ -298,6 +304,69 @@ class SteerReq(BaseModel):
     chat: bool = True
     baseline: bool = True
     thinking: bool = False
+    trace: bool = False
+
+
+class PassEdit(BaseModel):
+    layer: int
+    idx: int
+    op: str = "scale"
+    value: float = 0.0
+    from_: int = Field(0, alias="from")   # first edited pass (0-based)
+    to: int | None = None                 # last edited pass (inclusive); None = to the end
+    prompt: bool = False                  # also while the prompt is read
+
+    def as_dict(self):
+        return {"layer": self.layer, "idx": self.idx, "op": self.op, "value": self.value,
+                "from": self.from_, "to": self.to, "prompt": self.prompt}
+
+
+class PassReq(BaseModel):
+    ids: list[int]
+    n_prompt: int
+    edits: list[PassEdit] = []
+    p: int = 0                      # detail: which pass
+    k: int = 6                      # detail: neurons per list per layer
+    max_new_tokens: int = 1024      # rerun
+    alts: list | None = None        # rerun: the original alternatives (kept for unedited passes)
+
+
+def _pass_lab(r: PassReq):
+    if len(r.ids) < 2 or not (1 <= r.n_prompt < len(r.ids) + 1):
+        raise HTTPException(400, "need a transcript with a reply")
+    L = get_lab()
+    for e in r.edits:
+        if not (0 <= e.layer < L.n_layers and 0 <= e.idx < L.d_mlp) or e.op not in ("set", "scale", "add") \
+                or e.from_ < 0 or (e.to is not None and e.to < e.from_):
+            raise HTTPException(400, f"bad edit {e.as_dict()}")
+    return L, [e.as_dict() for e in r.edits]
+
+
+@app.post("/api/passes/overview")
+def passes_overview(r: PassReq):
+    L, edits = _pass_lab(r)
+    try:
+        return L.pass_overview(r.ids, r.n_prompt, edits)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/passes/detail")
+def passes_detail(r: PassReq):
+    L, edits = _pass_lab(r)
+    try:
+        return L.pass_detail(r.ids, r.n_prompt, r.p, edits, max(1, min(r.k, 16)))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.post("/api/passes/rerun")
+def passes_rerun(r: PassReq):
+    L, edits = _pass_lab(r)
+    try:
+        return L.pass_rerun(r.ids, r.n_prompt, edits, min(r.max_new_tokens, 4096), r.alts)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 class ConceptReq(BaseModel):
@@ -314,7 +383,7 @@ def steer(r: SteerReq):
         if not (0 <= it.layer < L.n_layers and 0 <= it.idx < L.d_mlp) or it.op not in ("set", "scale", "add"):
             raise HTTPException(400, f"bad edit {it}")
     return L.steer(r.prompt, [i.model_dump() for i in r.items], min(r.max_new_tokens, 2048), r.chat, r.baseline,
-                   r.thinking)
+                   r.thinking, r.trace)
 
 
 @app.post("/api/concept")
